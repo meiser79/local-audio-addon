@@ -1,9 +1,15 @@
-# The player lives upstream and is built here from a pinned ref; this repo never
-# forks it. Bump both ARGs together: the SHA is checked against the clone, so a
-# repointed tag fails the build instead of quietly shipping different code.
-# The SHA is the commit the tag points at, not the annotated tag object.
-ARG SENDSPIN_CLI_REF=v1.1.0
-ARG SENDSPIN_CLI_SHA=5fbe4acfd1b46e6ddab6ed149fa2b2f563fcd1c6
+# The player lives upstream and is built here from a pinned ref. Bump the ARGs
+# together: the SHA is checked against the clone, so a repointed ref fails the
+# build instead of quietly shipping different code. The SHA is the commit the
+# ref points at, not the annotated tag object.
+#
+# Temporarily a fork branch carrying input-metadata on top of v1.1.0, until it
+# is merged and released upstream; then this goes back to
+# Sendspin/sendspin-cpp-cli and a tag. That branch builds against a
+# sendspin-cpp fork commit of its own for SourceRole::set_metadata().
+ARG SENDSPIN_CLI_REPO=https://github.com/meiser79/sendspin-cpp-cli.git
+ARG SENDSPIN_CLI_REF=feature/input-metadata
+ARG SENDSPIN_CLI_SHA=e8d7e9a3a9d5f082e6891c974322383a5a710db7
 
 # ghcr.io/home-assistant/amd64-base-debian:trixie, which ships s6-overlay v3 and
 # bashio. CI overrides this with the digest for the architecture it is building;
@@ -22,6 +28,7 @@ FROM ${BUILD_FROM} AS build
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
+ARG SENDSPIN_CLI_REPO
 ARG SENDSPIN_CLI_REF
 ARG SENDSPIN_CLI_SHA
 
@@ -47,7 +54,7 @@ RUN apt-get update \
 WORKDIR /src
 
 RUN git clone --depth 1 --branch "${SENDSPIN_CLI_REF}" \
-        https://github.com/Sendspin/sendspin-cpp-cli.git . \
+        "${SENDSPIN_CLI_REPO}" . \
     && cloned="$(git rev-parse --verify HEAD)" \
     && if [ "${cloned}" != "${SENDSPIN_CLI_SHA}" ]; then \
         echo "sendspin-cli ${SENDSPIN_CLI_REF} is ${cloned}, expected ${SENDSPIN_CLI_SHA}" >&2; \
@@ -81,12 +88,15 @@ RUN cmake --build build -j"$(nproc)"
 
 RUN DESTDIR=/stage cmake --install build --component sendspin-cli --strip
 
-# SENDSPIN_GIT_TAG is the Sendspin/sendspin-cpp tag upstream's CMake pulls in via
-# FetchContent, so it is the transitive pin this image inherits.
+# SENDSPIN_GIT_TAG is the sendspin-cpp tag or commit upstream's CMake pulls in via
+# FetchContent, so it is the transitive pin this image inherits. The repository
+# is only a variable on the fork branch; upstream names Sendspin/sendspin-cpp.
 RUN core_tag="$(sed -n 's/^set(SENDSPIN_GIT_TAG "\([^"]*\)".*/\1/p' CMakeLists.txt)" \
     && test -n "${core_tag}" \
-    && printf 'SENDSPIN_CLI_REF=%s\nSENDSPIN_CLI_SHA=%s\nSENDSPIN_GIT_TAG=%s\n' \
-        "${SENDSPIN_CLI_REF}" "${SENDSPIN_CLI_SHA}" "${core_tag}" \
+    && core_repo="$(sed -n 's/^set(SENDSPIN_GIT_REPOSITORY "\([^"]*\)".*/\1/p' CMakeLists.txt)" \
+    && printf 'SENDSPIN_CLI_REPO=%s\nSENDSPIN_CLI_REF=%s\nSENDSPIN_CLI_SHA=%s\nSENDSPIN_GIT_REPOSITORY=%s\nSENDSPIN_GIT_TAG=%s\n' \
+        "${SENDSPIN_CLI_REPO}" "${SENDSPIN_CLI_REF}" "${SENDSPIN_CLI_SHA}" \
+        "${core_repo:-https://github.com/Sendspin/sendspin-cpp.git}" "${core_tag}" \
         > /build-info.txt
 
 

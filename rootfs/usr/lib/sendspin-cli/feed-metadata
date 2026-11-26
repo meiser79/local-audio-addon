@@ -1,0 +1,63 @@
+#!/command/with-contenv bash
+# Hands the player what a Home Assistant media_player is playing, as the
+# metadata of its input, whenever that changes: the metadata_entity option.
+#
+# Polled rather than subscribed: the Supervisor's REST proxy is a curl away,
+# a websocket would need a client this image does not carry, and a track
+# change shown two seconds late costs nothing.
+set -uo pipefail
+
+source /usr/lib/sendspin-cli/common.sh
+
+readonly POLL_S=2
+# The same address bashio uses, which SUPERVISOR_API overrides.
+readonly CORE_API="${SUPERVISOR_API:-http://supervisor}/core/api"
+
+entity=$1
+
+core_get() {
+    curl -sf --max-time 5 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" "${CORE_API}$1"
+}
+
+# The proxied artwork is served by Home Assistant itself, so it needs an
+# address Music Assistant and its players can reach.
+base=$(core_get /config | jq -r '(.internal_url // .external_url // "") | rtrimstr("/")') || base=''
+if [ -z "${base}" ]; then
+    sendspin::log "Home Assistant has no URL set, so artwork it proxies for ${entity} is left out."
+fi
+
+last=''
+reachable=1
+refused=0
+while :; do
+    if state=$(core_get "/states/${entity}"); then
+        if [ "${reachable}" -eq 0 ]; then
+            sendspin::log "Reading ${entity} again."
+            reachable=1
+        fi
+        # JSON either way: the report object, or the string "clear".
+        report=$(jq -c --arg base "${base}" --argjson now "$(date +%s)" \
+            -f /usr/lib/sendspin-cli/media-player-metadata.jq <<< "${state}")
+        # Not the position: that moves on by itself, and only a jump in it is news.
+        key=$(jq -c --argjson report "${report}" '[.state, .attributes.media_position_updated_at,
+            ($report | if type == "object" then del(.progress.track_progress) else . end)]' \
+            <<< "${state}")
+        if [ "${key}" != "${last}" ]; then
+            if error=$(sendspin-cli input-metadata "$(jq -r 'if type == "string" then . else tojson end' \
+                <<< "${report}")" --control-socket "${SENDSPIN_CONTROL_SOCKET}" 2>&1 >/dev/null); then
+                last=${key}
+                refused=0
+            elif [ "${refused}" -eq 0 ]; then
+                # Once, not every poll: a player still starting answers soon enough.
+                sendspin::log "The player did not take what ${entity} plays: ${error%%$'\n'*}"
+                refused=1
+            fi
+        fi
+    elif [ "${reachable}" -eq 1 ]; then
+        sendspin::log "Could not read ${entity} from Home Assistant; trying again every ${POLL_S}s."
+        reachable=0
+    fi
+    # In the background, so a stop does not wait out the sleep.
+    sleep "${POLL_S}" &
+    wait $!
+done

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Built on a `sendspin-cli` fork branch (`meiser79/sendspin-cpp-cli`,
+`feature/input-metadata`, v1.1.0 plus `input-metadata`) until `input-metadata`
+is released upstream.
+
+- A new **Describe the input with** setting names a `media_player` entity, such
+  as the receiver feeding the input, and hands what it plays to Music Assistant
+  as what the input plays: title, artist, album, artwork and position. The app
+  now asks for Home Assistant API access to read that entity. Music Assistant
+  shows it once it reads source metadata, which is not released yet. Basic Mode
+  only.
+
 ## 0.5.0
 
 - Basic Mode still runs one player without a web UI. Optional Advanced Mode is available through HAOS Ingress and standalone Docker Compose.

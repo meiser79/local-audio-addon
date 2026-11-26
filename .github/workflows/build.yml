@@ -65,7 +65,7 @@ jobs:
       # variables are used at all: linting it on its own would report every path it defines as
       # unused and need an exclusion to say otherwise. `--shell=bash` because s6's
       # `#!/command/with-contenv bash` is a shebang shellcheck does not know, and the alternative
-      # is a directive in each of five shipped files.
+      # is a directive in each of eight shipped files.
       #
       # The second invocation carries `-x` too, because pactl_parse_test.sh sources that same
       # library to test it, and `SCRIPTDIR` resolves its relative `source` path against the
@@ -77,6 +77,7 @@ jobs:
         run: |
           shellcheck --shell=bash --external-sources --source-path=rootfs \
             rootfs/usr/lib/sendspin-cli/decide-daemons \
+            rootfs/usr/lib/sendspin-cli/feed-metadata \
             rootfs/etc/s6-overlay/s6-rc.d/*/run \
             rootfs/etc/s6-overlay/s6-rc.d/*/finish
           shellcheck --external-sources --source-path=rootfs \

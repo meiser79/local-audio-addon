@@ -655,6 +655,19 @@ sendspin::wait_for_socket() {
     return 0
 }
 
+# The add-on options as one JSON object, for a service that needs only a few.
+sendspin::addon_config() {
+    source /usr/lib/bashio/bashio.sh
+    bashio::addon.config
+}
+
+# An unset option reads as an empty string. bashio::config is not used for the
+# read because it cannot tell the JSON null of an unset option from the string
+# "null", which is a valid value for output.
+sendspin::option() {
+    jq -r --arg key "$2" '.[$key] // empty' <<< "$1"
+}
+
 # `pulse` and `pipewire` are reserved backend names in upstream's -o grammar, and
 # this image builds both of those backends -- so either name selects the native
 # backend. A value written for 0.1.9 or earlier meant ALSA's plugin PCM of the

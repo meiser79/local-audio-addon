@@ -4,7 +4,9 @@ A stand-in for the Home Assistant Supervisor, for the add-on half of scripts/smo
 
 The image reads its add-on options through bashio, which fetches GET
 /addons/self/options/config and takes the object under `.data`. It also fetches the ingress
-port from /addons/self/info. Anything else gets a 404 rather than an empty object, which would be
+port from /addons/self/info. With --core-state it also answers Home Assistant's own
+/core/api/config and /core/api/states/<entity>, which the metadata feeder reads. Anything
+else gets a 404 rather than an empty object, which would be
 indistinguishable from an add-on whose options are all unset.
 
 Every request is recorded in --marker, one outcome per line, and the smoke suite asserts what
@@ -19,6 +21,11 @@ and no docker network to stand up; the container under test reaches it through
 import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CORE_CONFIG = "/core/api/config"
+CORE_STATES = "/core/api/states/"
+# What /core/api/config says Home Assistant is reached at, for proxied artwork.
+CORE_URL = "http://homeassistant.test:8123"
 
 
 def parse_args():
@@ -42,6 +49,13 @@ def parse_args():
         help="an add-on option to serve; repeatable, and an empty value is left out "
         "the way the Supervisor leaves out an option nobody set",
     )
+    parser.add_argument(
+        "--core-state",
+        action="append",
+        default=[],
+        metavar="ENTITY=JSON",
+        help="a Home Assistant entity state to serve under /core/api/states/; repeatable",
+    )
     return parser.parse_args()
 
 
@@ -56,7 +70,18 @@ def build_options(pairs):
     return options
 
 
-def make_handler(options, token, marker, ingress_port=8099):
+def build_states(pairs):
+    states = {}
+    for pair in pairs:
+        entity, separator, state = pair.partition("=")
+        if not separator:
+            raise SystemExit(f"--core-state needs ENTITY=JSON, got {pair!r}")
+        states[entity] = json.loads(state)
+    return states
+
+
+def make_handler(options, token, marker, ingress_port=8099, states=None):
+    states = states or {}
     resources = {
         "/addons/self/options/config": options,
         "/addons/self/info": {"ingress_port": ingress_port},
@@ -100,12 +125,19 @@ def make_handler(options, token, marker, ingress_port=8099):
             if header is None:
                 record("unauthenticated")
                 self.reply(401, {"result": "error", "message": "no header carried the token"})
-            elif self.path not in resources:
-                record(f"unexpected-path {self.path}")
-                self.reply(404, {"result": "error", "message": f"no such resource {self.path}"})
-            else:
+            elif self.path in resources:
                 record(f"ok {header} GET {self.path}")
                 self.reply(200, {"result": "ok", "data": resources[self.path]})
+            # Home Assistant's own API answers bare, not wrapped in `data`.
+            elif states and self.path == CORE_CONFIG:
+                record(f"ok {header} GET {self.path}")
+                self.reply(200, {"internal_url": CORE_URL, "external_url": None})
+            elif self.path.startswith(CORE_STATES) and self.path[len(CORE_STATES) :] in states:
+                record(f"ok {header} GET {self.path}")
+                self.reply(200, states[self.path[len(CORE_STATES) :]])
+            else:
+                record(f"unexpected-path {self.path}")
+                self.reply(404, {"result": "error", "message": f"no such resource {self.path}"})
 
         def log_message(self, fmt, *args):
             # Onto stdout beside the listening line below, which is where the smoke suite
@@ -119,11 +151,12 @@ def make_handler(options, token, marker, ingress_port=8099):
 def main():
     args = parse_args()
     options = build_options(args.option)
+    states = build_states(args.core_state)
 
     # 0.0.0.0 rather than localhost: the point of this is to be reachable from a container,
     # whose host-gateway address is not the loopback one. On a CI runner that is an
     # ephemeral VM; on a laptop it is a port open for as long as one smoke run takes.
-    handler = make_handler(options, args.token, args.marker, args.ingress_port)
+    handler = make_handler(options, args.token, args.marker, args.ingress_port, states)
     server = ThreadingHTTPServer(("0.0.0.0", args.port), handler)
 
     # Printed rather than assumed, because --port 0 means the caller does not know it yet.

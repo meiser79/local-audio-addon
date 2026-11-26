@@ -43,6 +43,9 @@ map:
   - type: app_config
     read_only: false
     path: /run/sendspin-cli/socket
+# The token this grants could do more than read, but only metadata_entity uses it,
+# and only to read the state of the one entity it names.
+homeassistant_api: true
 options:
   # Empty rather than absent, so the configuration screen shows the field
   # instead of folding it away as unused. An empty name is the default,
@@ -69,6 +72,10 @@ options:
 # `input_source` is a name PulseAudio only knows at run time, so no list could hold
 # it. It is behind the fold because only `named_source` reads it.
 #
+# `metadata_entity` is behind the fold because only an input reads it: what a
+# media_player entity plays becomes the metadata of the input, which Music
+# Assistant shows while it plays. Reading it is what `homeassistant_api` is for.
+#
 # `input_card_profile` is behind the fold too, because it changes a card for every
 # app on the host. The pattern is PulseAudio's own rule for card names, which is
 # what makes the first colon the separator.
@@ -78,6 +85,7 @@ schema:
   input: list(off|audio_panel|named_source|test_tone)
   input_source: str?
   input_card_profile: match(^[A-Za-z0-9_.-]+:.+$)?
+  metadata_entity: match(^media_player\.[a-z0-9_]+$)?
   server: str?
   buffer_ms: int(10,2000)?
   port: int(1024,65535)?

@@ -252,6 +252,35 @@ A bare `pulse` follows the server's default source, which on a machine with no
 microphone or line-in is the monitor of its output. That streams the machine's
 own audio to the server, so name the source if you are not sure.
 
+### Describing what the input plays
+
+A line-in carries no track information, but whatever feeds it often knows.
+`sendspin-cli input-metadata` hands that to Music Assistant, which shows it
+while the input plays:
+
+```sh
+docker compose exec local-audio sendspin-cli input-metadata \
+  '{"title":"So What","artist":"Miles Davis","album":"Kind of Blue"}' \
+  --control-socket /run/sendspin-cli/socket/control.sock
+docker compose exec local-audio sendspin-cli input-metadata clear \
+  --control-socket /run/sendspin-cli/socket/control.sock
+```
+
+The Home Assistant app does it for you: **Describe the input with**
+(`metadata_entity`) names a `media_player` entity, such as the Bluetooth or
+cast receiver feeding the input, and the app reads its state every two seconds
+and hands over its title, artist, album, artwork and position whenever they
+change, or clears them when it stops. Artwork Home Assistant proxies needs its
+URL set under *Settings → System → Network*; without one it is left out. This
+is what the app's Home Assistant API access is for, and it only ever reads that
+one entity. It describes the Basic Mode player; the players Advanced Mode runs
+are not described.
+
+This needs `input-metadata`, which is not in an upstream release yet: the
+`Dockerfile` builds the player from a branch of `meiser79/sendspin-cpp-cli`
+until it is. Showing it needs a Music Assistant server that reads source
+metadata, which is not in a release yet either.
+
 ## Choosing an output
 
 The image builds five of the player's backends: `null`, `stdout`, `alsa`,
@@ -374,9 +403,10 @@ compares the clone's `HEAD` against `SENDSPIN_CLI_SHA` and aborts on a mismatch,
 so a tag that has been repointed fails the build rather than silently shipping
 different code.
 
-The pin is one level deep. Upstream's CMake pulls in the `Sendspin/sendspin-cpp`
-core by *tag*, not by commit, so that layer is pinned by upstream rather than
-here. The tag in effect for a built image is recorded, along with both ARGs, in
+The pin is one level deep. Upstream's CMake pulls in the `sendspin-cpp` core by
+*tag*, not by commit, so that layer is pinned by upstream rather than here; the
+fork branch pins a `meiser79/sendspin-cpp` commit for now. The repository and
+tag in effect for a built image are recorded, along with the ARGs, in
 `/usr/share/sendspin-cli/BUILD-INFO.txt`:
 
 ```sh
@@ -393,7 +423,7 @@ passing the matching digest, which is what CI does per architecture. A plain
 
 `local_audio/` is the app manifest, wrapping this same image, so the runtime
 behaviour described above is shared. It reads its `name`, `log_level`, `input`,
-`input_source`, `input_card_profile`, `server`, `buffer_ms`, `port`, `allow_unpaired`,
+`input_source`, `input_card_profile`, `metadata_entity`, `server`, `buffer_ms`, `port`, `allow_unpaired`,
 `local_pairing`, `local_pairing_port`, `hook_start` and `hook_stop` from the app
 options instead of the environment.
 

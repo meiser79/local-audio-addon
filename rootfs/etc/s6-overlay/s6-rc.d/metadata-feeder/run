@@ -1,0 +1,22 @@
+#!/command/with-contenv bash
+set -euo pipefail
+
+source /usr/lib/sendspin-cli/common.sh
+
+# Only the app has a Home Assistant to read, and only an input has metadata.
+# Otherwise it idles: an exit here would be restarted by s6 every second.
+entity=''
+if [ -n "${SUPERVISOR_TOKEN:-}" ]; then
+    config=$(sendspin::addon_config) || config='{}'
+    entity=$(sendspin::option "${config}" 'metadata_entity')
+    if [ -n "${entity}" ] && [ "$(sendspin::option "${config}" 'input')" = off ]; then
+        sendspin::log "metadata_entity is ignored without an input."
+        entity=''
+    fi
+fi
+if [ -z "${entity}" ]; then
+    exec sleep infinity
+fi
+
+sendspin::log "Describing the input with what ${entity} plays."
+exec /usr/lib/sendspin-cli/feed-metadata "${entity}"

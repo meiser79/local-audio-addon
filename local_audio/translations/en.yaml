@@ -38,6 +38,15 @@ configuration:
       changes the card for every app and add-on on this machine; the Audio panel
       can switch it back. A profile that would change the card's output, or that
       is not available, is refused, and the log lists the ones that would work.
+  metadata_entity:
+    name: Describe the input with
+    description: >-
+      Basic Mode only, and only read when an Audio input is set. A media_player
+      entity, such as the Bluetooth or cast receiver feeding the input: what it
+      plays (title, artist, album, artwork and position) is handed to Music
+      Assistant as what the input plays, so it shows while the input plays.
+      Leave it empty to describe nothing. Artwork Home Assistant proxies needs
+      its URL set under Settings, System, Network.
   server:
     name: Music Assistant server
     description: >-

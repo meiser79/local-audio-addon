@@ -448,6 +448,9 @@ refute_process() {
 #
 # Pairs rather than positional parameters so that a new option is one more argument at the call
 # site instead of a signature every caller has to be walked through in step.
+#
+# A pair whose key starts with `state:` is a Home Assistant entity state instead, served under
+# /core/api/states/: `state:media_player.den={...}`.
 start_supervisor() {
     local pair
     local log="$WORK_DIR/supervisor.log"
@@ -455,7 +458,10 @@ start_supervisor() {
     local -a options
 
     for pair in "$@"; do
-        options+=(--option "$pair")
+        case $pair in
+            state:*) options+=(--core-state "${pair#state:}") ;;
+            *) options+=(--option "$pair") ;;
+        esac
     done
 
     stop_supervisor
@@ -670,7 +676,7 @@ retire_player() {
 start_player() {
     local name='' output='' log_level='' server='' apparmor='' stream='' data=''
     local buffer_ms='' port='' web_port='' audio_format='' legacy_id='' allow_unpaired='' input='' input_source=''
-    local input_card_profile='' pulse=''
+    local input_card_profile='' pulse='' metadata_entity='' core_state=''
     local hook_start='' hook_stop=''
     local local_pairing='' local_pairing_port='' local_pairing_address='' socket_dir='' user_id='' user_group=''
     local keep_output_alive='' release_device='' alsa_mixer='' alsa_mixer_curve=''
@@ -699,6 +705,9 @@ start_player() {
             input) input=$value ;;
             input_source) input_source=$value ;;
             input_card_profile) input_card_profile=$value ;;
+            metadata_entity) metadata_entity=$value ;;
+            # The state the stand-in Supervisor serves for metadata_entity.
+            core_state) core_state=$value ;;
             pulse) pulse=$value ;;
             hook_start) hook_start=$value ;;
             hook_stop) hook_stop=$value ;;
@@ -799,7 +808,8 @@ start_player() {
         start_supervisor "name=$name" "output=$output" "log_level=$log_level" \
             "server=$server" "buffer_ms=$buffer_ms" "port=$port" "audio_format=$audio_format" \
             "allow_unpaired=$allow_unpaired" "input=$input" "input_source=$input_source" \
-            "input_card_profile=$input_card_profile" \
+            "input_card_profile=$input_card_profile" "metadata_entity=$metadata_entity" \
+            ${core_state:+"state:${metadata_entity}=${core_state}"} \
             "hook_start=$hook_start" "hook_stop=$hook_stop" \
             "local_pairing=$local_pairing" "local_pairing_port=$local_pairing_port" \
             "keep_output_alive=$keep_output_alive" "release_device=$release_device" \
@@ -1950,6 +1960,23 @@ check_input() {
         "because $tone reached the config under the key the player reads"
 
     [ "$MODE" = addon ] || return 0
+
+    step 'the input described by a media player'
+    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" "input=$tone" \
+        'metadata_entity=media_player.den' \
+        'core_state={"state":"playing","attributes":{"media_title":"So What","media_artist":"Miles Davis","entity_picture":"/api/media_player_proxy/media_player.den?token=t","media_position":5,"media_duration":562,"media_position_updated_at":"2026-11-26T10:00:00+00:00"}}'
+    container=$PLAYER
+    assert_log "$container" 'Describing the input with what media_player.den plays.' \
+        'the feeder reads the entity the option names'
+    assert_log "$container" 'Input metadata set locally: Miles Davis - So What' \
+        'and hands the player what it plays'
+
+    step 'a media player with no input to describe'
+    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" 'input=off' \
+        'metadata_entity=media_player.den'
+    container=$PLAYER
+    assert_log "$container" 'metadata_entity is ignored without an input.' \
+        'the log says why nothing is fed'
 
     step 'the input turned off'
     start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" 'input=off'

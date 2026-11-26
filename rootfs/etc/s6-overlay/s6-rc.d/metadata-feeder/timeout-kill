@@ -1,0 +1,5 @@
+2000
+# The number is line 1; s6 stops reading there, so nothing may precede it.
+#
+# Stops alongside the player rather than before it, since it depends only on
+# sendspin-init, so it adds nothing to the shutdown budget in the Dockerfile.
