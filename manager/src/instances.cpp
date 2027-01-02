@@ -46,6 +46,15 @@ void validate_audio_options(const Instance& p) {
     if (p.signal_threshold && (!p.source || !std::isfinite(*p.signal_threshold) ||
                                *p.signal_threshold < -100 || *p.signal_threshold > 0))
         throw std::invalid_argument(signal_threshold_error);
+    if (p.metadata_entity) {
+        constexpr std::string_view prefix = "media_player.";
+        std::string_view entity = *p.metadata_entity;
+        if (!p.source || !entity.starts_with(prefix) || entity.size() == prefix.size() ||
+            entity.size() > 255 ||
+            entity.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_", prefix.size()) !=
+                entity.npos)
+            throw std::invalid_argument(metadata_entity_error);
+    }
 }
 
 Formats format_catalog(Capabilities caps, bool remap) {
@@ -160,6 +169,7 @@ Instances InstanceStore::load() {
             p.format = node["format"].as<std::string>("");
             if (node["channel_map"]) p.channel_map = node["channel_map"].as<std::string>();
             if (node["signal_threshold"]) p.signal_threshold = node["signal_threshold"].as<double>();
+            if (node["metadata_entity"]) p.metadata_entity = node["metadata_entity"].as<std::string>();
             validate_audio_options(p);
             if (!source) p.buffer_ms = read_buffer_ms(node);
             if (node["server"]) p.server = node["server"].as<std::string>();
@@ -198,6 +208,7 @@ void InstanceStore::save(const Instances& items, bool source) const {
         node[source ? "source" : "device"] = p.device;
         if (p.channel_map) node["channel_map"] = *p.channel_map;
         if (p.signal_threshold) node["signal_threshold"] = *p.signal_threshold;
+        if (p.metadata_entity) node["metadata_entity"] = *p.metadata_entity;
         if (!source) {
             if (p.buffer_ms) node["buffer_ms"] = *p.buffer_ms;
             node["format"] = p.format;
@@ -301,6 +312,10 @@ fs::path InstanceStore::socket(const Instance& p) const {
 }
 fs::path InstanceStore::conf(const Instance& p) const {
     return paths.run / "players" / (p.id + ".conf");
+}
+// Read by the metadata feeder, which holds the Home Assistant token the manager does not.
+fs::path InstanceStore::metadata_feeds() const {
+    return paths.run / "metadata-feeds.json";
 }
 
 static void owner(const fs::path& path, const ManagedProcessSpec& user) {

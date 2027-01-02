@@ -23,6 +23,8 @@ struct Instance {
     std::optional<int> buffer_ms;
     std::optional<std::string> channel_map;
     std::optional<double> signal_threshold;
+    // A Home Assistant media_player whose state the metadata feeder hands this line-in.
+    std::optional<std::string> metadata_entity;
 };
 using Instances = std::map<std::string, Instance>;
 inline constexpr auto channel_map_error =
@@ -30,6 +32,8 @@ inline constexpr auto channel_map_error =
     "once each in device order, separated by commas";
 inline constexpr auto signal_threshold_error =
     "signal_threshold must be a finite number from -100 to 0 dBFS inclusive";
+inline constexpr auto metadata_entity_error =
+    "metadata_entity must be a media_player entity id, such as media_player.living_room";
 void validate_audio_options(const Instance& p);
 
 struct InstanceStore {
@@ -47,6 +51,7 @@ struct InstanceStore {
     std::filesystem::path state(const Instance& item) const;
     std::filesystem::path socket(const Instance& item) const;
     std::filesystem::path conf(const Instance& item) const;
+    std::filesystem::path metadata_feeds() const;
     void prepare(const Instance& item) const;
     ManagedProcessSpec render(const Instance& item, const std::string& sink) const;
 private:

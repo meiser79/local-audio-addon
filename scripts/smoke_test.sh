@@ -676,7 +676,7 @@ retire_player() {
 start_player() {
     local name='' output='' log_level='' server='' apparmor='' stream='' data=''
     local buffer_ms='' port='' web_port='' audio_format='' legacy_id='' allow_unpaired='' input='' input_source=''
-    local input_card_profile='' pulse='' metadata_entity='' core_state=''
+    local input_card_profile='' pulse='' metadata_entity='' core_state='' core_entity=''
     local hook_start='' hook_stop=''
     local local_pairing='' local_pairing_port='' local_pairing_address='' socket_dir='' user_id='' user_group=''
     local keep_output_alive='' release_device='' alsa_mixer='' alsa_mixer_curve=''
@@ -708,6 +708,8 @@ start_player() {
             metadata_entity) metadata_entity=$value ;;
             # The state the stand-in Supervisor serves for metadata_entity.
             core_state) core_state=$value ;;
+            # Whose state that is, when it is not metadata_entity's.
+            core_entity) core_entity=$value ;;
             pulse) pulse=$value ;;
             hook_start) hook_start=$value ;;
             hook_stop) hook_stop=$value ;;
@@ -809,7 +811,7 @@ start_player() {
             "server=$server" "buffer_ms=$buffer_ms" "port=$port" "audio_format=$audio_format" \
             "allow_unpaired=$allow_unpaired" "input=$input" "input_source=$input_source" \
             "input_card_profile=$input_card_profile" "metadata_entity=$metadata_entity" \
-            ${core_state:+"state:${metadata_entity}=${core_state}"} \
+            ${core_state:+"state:${core_entity:-$metadata_entity}=${core_state}"} \
             "hook_start=$hook_start" "hook_stop=$hook_stop" \
             "local_pairing=$local_pairing" "local_pairing_port=$local_pairing_port" \
             "keep_output_alive=$keep_output_alive" "release_device=$release_device" \
@@ -1966,10 +1968,31 @@ check_input() {
         'metadata_entity=media_player.den' \
         'core_state={"state":"playing","attributes":{"media_title":"So What","media_artist":"Miles Davis","entity_picture":"/api/media_player_proxy/media_player.den?token=t","media_position":5,"media_duration":562,"media_position_updated_at":"2026-11-26T10:00:00+00:00"}}'
     container=$PLAYER
-    assert_log "$container" 'Describing the input with what media_player.den plays.' \
+    assert_log "$container" 'Describing the input on control.sock with what media_player.den plays.' \
         'the feeder reads the entity the option names'
     assert_log "$container" 'Input metadata set locally: Miles Davis - So What' \
         'and hands the player what it plays'
+
+    # The manager writes this file for Advanced Mode line-ins; the player the configuration
+    # sets up stands in for one here, so the feeder's side is checked without the manager's.
+    step 'a line-in the manager lists'
+    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" "input=$tone" \
+        'core_entity=media_player.den' \
+        'core_state={"state":"playing","attributes":{"media_title":"So What","media_artist":"Miles Davis"}}'
+    container=$PLAYER
+    # The directory may not be there yet while the app is still starting.
+    docker exec "$container" sh -c 'mkdir -p /run/sendspin-cli && printf "%s\n" \
+        "[{\"id\":\"usb\",\"entity\":\"media_player.den\",\"socket\":\"$1\"}]" \
+        > /run/sendspin-cli/metadata-feeds.json' sh /run/sendspin-cli/socket/control.sock
+    assert_log "$container" 'Describing the input on control.sock with what media_player.den plays.' \
+        'the feeder reads the line-ins the manager lists'
+    assert_log "$container" 'Input metadata set locally: Miles Davis - So What' \
+        'and hands that player what it plays'
+    docker exec "$container" sh -c 'echo "[]" > /run/sendspin-cli/metadata-feeds.json'
+    assert_log "$container" 'No longer describing the input on control.sock.' \
+        'a line-in the manager no longer lists is dropped'
+    assert_log "$container" 'Input metadata cleared locally' \
+        'and what it was told is withdrawn'
 
     step 'a media player with no input to describe'
     start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" 'input=off' \

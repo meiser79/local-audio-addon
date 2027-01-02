@@ -10,8 +10,10 @@ is released upstream.
   as the receiver feeding the input, and hands what it plays to Music Assistant
   as what the input plays: title, artist, album, artwork and position. The app
   now asks for Home Assistant API access to read that entity. Music Assistant
-  shows it once it reads source metadata, which is not released yet. Basic Mode
-  only.
+  shows it once it reads source metadata, which is not released yet.
+- An Advanced Mode line-in takes its own `metadata_entity` through the
+  manager's API, beside its signal threshold, so it can start on a signal and
+  show what its source plays. Changing only the entity does not restart it.
 
 ## 0.5.0
 

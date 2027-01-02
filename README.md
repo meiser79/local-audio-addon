@@ -272,9 +272,30 @@ cast receiver feeding the input, and the app reads its state every two seconds
 and hands over its title, artist, album, artwork and position whenever they
 change, or clears them when it stops. Artwork Home Assistant proxies needs its
 URL set under *Settings → System → Network*; without one it is left out. This
-is what the app's Home Assistant API access is for, and it only ever reads that
-one entity. It describes the Basic Mode player; the players Advanced Mode runs
-are not described.
+is what the app's Home Assistant API access is for, and it only ever reads the
+entities it is given. The option describes the input of the player the
+configuration sets up, which keeps it after a switch to Advanced Mode.
+
+An Advanced Mode line-in takes its own `metadata_entity` through the manager's
+API, beside its `signal_threshold`, so a line-in can start on a signal and show
+what its source plays. The web UI has no field for either yet; the request is
+
+```http
+PUT /api/line-ins/<id>
+Content-Type: application/json
+
+{"signal_threshold": -50, "metadata_entity": "media_player.turntable_receiver"}
+```
+
+which the app's manager takes from Home Assistant's ingress or from loopback
+inside the app's container.
+
+`null` removes either. Changing only the entity does not restart the line-in, so
+a stream that plays keeps playing. The manager holds no Home Assistant token; it
+lists each enabled line-in's entity and control socket in
+`/run/sendspin-cli/metadata-feeds.json`, which the app's feeder reads every two
+seconds. A line-in that leaves the list has what it was told withdrawn. Under
+Compose there is no Home Assistant to read, so nothing is fed.
 
 This needs `input-metadata`, which is not in an upstream release yet: the
 `Dockerfile` builds the player from a branch of `meiser79/sendspin-cpp-cli`

@@ -43,8 +43,9 @@ map:
   - type: app_config
     read_only: false
     path: /run/sendspin-cli/socket
-# The token this grants could do more than read, but only metadata_entity uses it,
-# and only to read the state of the one entity it names.
+# The token this grants could do more than read, but only the metadata feeder uses
+# it, and only to read the state of the entities metadata_entity and the Advanced
+# Mode line-ins name.
 homeassistant_api: true
 options:
   # Empty rather than absent, so the configuration screen shows the field

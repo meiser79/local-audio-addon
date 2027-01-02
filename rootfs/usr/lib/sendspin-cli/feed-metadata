@@ -1,6 +1,13 @@
 #!/command/with-contenv bash
-# Hands the player what a Home Assistant media_player is playing, as the
-# metadata of its input, whenever that changes: the metadata_entity option.
+# Hands players what Home Assistant media_players are playing, as the metadata
+# of their inputs, whenever that changes. Two kinds of feed, re-read on every
+# poll:
+#
+# - the metadata_entity option, for the player the app's configuration sets
+#   up, passed as $1 (empty for none), on its control socket;
+# - each Advanced Mode line-in with a metadata_entity, which the manager lists
+#   with the control socket of its player in metadata-feeds.json. The manager
+#   holds no Home Assistant token, so it only says what to read.
 #
 # Polled rather than subscribed: the Supervisor's REST proxy is a curl away,
 # a websocket would need a client this image does not carry, and a track
@@ -12,28 +19,75 @@ source /usr/lib/sendspin-cli/common.sh
 readonly POLL_S=2
 # The same address bashio uses, which SUPERVISOR_API overrides.
 readonly CORE_API="${SUPERVISOR_API:-http://supervisor}/core/api"
+readonly FEEDS="${SENDSPIN_RUN_DIR}/metadata-feeds.json"
 
-entity=$1
+basic_entity=${1:-}
 
 core_get() {
     curl -sf --max-time 5 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" "${CORE_API}$1"
 }
 
-# The proxied artwork is served by Home Assistant itself, so it needs an
-# address Music Assistant and its players can reach.
-base=$(core_get /config | jq -r '(.internal_url // .external_url // "") | rtrimstr("/")') || base=''
-if [ -z "${base}" ]; then
-    sendspin::log "Home Assistant has no URL set, so artwork it proxies for ${entity} is left out."
-fi
+# Prints "socket<TAB>entity" per feed. A missing or unreadable feeds file is no
+# line-in to describe, which is also what Basic Mode looks like.
+feeds() {
+    if [ -n "${basic_entity}" ]; then
+        printf '%s\t%s\n' "${SENDSPIN_CONTROL_SOCKET}" "${basic_entity}"
+    fi
+    if [ -s "${FEEDS}" ]; then
+        jq -r '.[] | select((.socket | type) == "string" and (.entity | type) == "string")
+            | "\(.socket)\t\(.entity)"' "${FEEDS}" 2> /dev/null || true
+    fi
+}
 
-last=''
-reachable=1
-refused=0
+# Identifies the player behind a socket, which recreates it when it starts, so
+# a restarted player that lost what it was told is told again.
+socket_id() {
+    stat -c '%d:%i:%Z' "$1" 2> /dev/null || printf 'absent'
+}
+
+# What the player refused with, on stdout; what it answered is of no use.
+send() {
+    { sendspin-cli input-metadata "$2" --control-socket "$1" > /dev/null; } 2>&1
+}
+
+base=''
+base_read=0
+declare -A entity_of=() last=() player=() refused=() unreachable=()
 while :; do
-    if state=$(core_get "/states/${entity}"); then
-        if [ "${reachable}" -eq 0 ]; then
+    declare -A seen=()
+    while IFS=$'\t' read -r socket entity; do
+        [ -n "${socket}" ] && [ -n "${entity}" ] || continue
+        seen[${socket}]=1
+        if [ "${entity_of[${socket}]:-}" != "${entity}" ]; then
+            sendspin::log "Describing the input on ${socket##*/} with what ${entity} plays."
+            entity_of[${socket}]=${entity}
+            last[${socket}]=''
+        fi
+        if [ "${base_read}" -eq 0 ]; then
+            # The proxied artwork is served by Home Assistant itself, so it needs
+            # an address Music Assistant and its players can reach.
+            base=$(core_get /config | jq -r '(.internal_url // .external_url // "") | rtrimstr("/")') \
+                || base=''
+            if [ -z "${base}" ]; then
+                sendspin::log "Home Assistant has no URL set, so artwork it proxies is left out."
+            fi
+            base_read=1
+        fi
+        id=$(socket_id "${socket}")
+        if [ "${player[${socket}]:-}" != "${id}" ]; then
+            player[${socket}]=${id}
+            last[${socket}]=''
+        fi
+        if ! state=$(core_get "/states/${entity}"); then
+            if [ -z "${unreachable[${entity}]:-}" ]; then
+                sendspin::log "Could not read ${entity} from Home Assistant; trying again every ${POLL_S}s."
+                unreachable[${entity}]=1
+            fi
+            continue
+        fi
+        if [ -n "${unreachable[${entity}]:-}" ]; then
             sendspin::log "Reading ${entity} again."
-            reachable=1
+            unset 'unreachable[${entity}]'
         fi
         # JSON either way: the report object, or the string "clear".
         report=$(jq -c --arg base "${base}" --argjson now "$(date +%s)" \
@@ -42,21 +96,27 @@ while :; do
         key=$(jq -c --argjson report "${report}" '[.state, .attributes.media_position_updated_at,
             ($report | if type == "object" then del(.progress.track_progress) else . end)]' \
             <<< "${state}")
-        if [ "${key}" != "${last}" ]; then
-            if error=$(sendspin-cli input-metadata "$(jq -r 'if type == "string" then . else tojson end' \
-                <<< "${report}")" --control-socket "${SENDSPIN_CONTROL_SOCKET}" 2>&1 >/dev/null); then
-                last=${key}
-                refused=0
-            elif [ "${refused}" -eq 0 ]; then
-                # Once, not every poll: a player still starting answers soon enough.
-                sendspin::log "The player did not take what ${entity} plays: ${error%%$'\n'*}"
-                refused=1
-            fi
+        [ "${key}" != "${last[${socket}]:-}" ] || continue
+        if error=$(send "${socket}" "$(jq -r 'if type == "string" then . else tojson end' \
+            <<< "${report}")"); then
+            last[${socket}]=${key}
+            unset 'refused[${socket}]'
+        elif [ -z "${refused[${socket}]:-}" ]; then
+            # Once, not every poll: a player still starting answers soon enough.
+            sendspin::log "The player on ${socket##*/} did not take what ${entity} plays: ${error%%$'\n'*}"
+            refused[${socket}]=1
         fi
-    elif [ "${reachable}" -eq 1 ]; then
-        sendspin::log "Could not read ${entity} from Home Assistant; trying again every ${POLL_S}s."
-        reachable=0
-    fi
+    done < <(feeds)
+
+    # A feed that went away leaves nothing behind on its player.
+    for socket in "${!entity_of[@]}"; do
+        [ -z "${seen[${socket}]:-}" ] || continue
+        sendspin::log "No longer describing the input on ${socket##*/}."
+        send "${socket}" clear > /dev/null || true
+        unset 'entity_of[${socket}]' 'last[${socket}]' 'player[${socket}]' 'refused[${socket}]'
+    done
+    unset seen
+
     # In the background, so a stop does not wait out the sleep.
     sleep "${POLL_S}" &
     wait $!

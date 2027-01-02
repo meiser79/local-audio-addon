@@ -181,6 +181,79 @@ TEST_CASE_METHOD(AudioManager, "The instance API validates, persists and clears 
     REQUIRE_FALSE(store.load().at("usb").signal_threshold);
 }
 
+TEST_CASE_METHOD(AudioManager, "Line-in metadata entities are validated, published and change without a restart") {
+    using namespace std::chrono_literals;
+    start();
+    auto feeds = [&] {
+        std::ifstream file(store.metadata_feeds());
+        REQUIRE(file.good());
+        return nlohmann::json::parse(file);
+    };
+    REQUIRE(feeds() == nlohmann::json::array());
+    auto source = request("POST", "/api/line-ins", {{"id","usb"}, {"name","USB"},
+                          {"source","alsa_input.usb-LineIn"}, {"metadata_entity","media_player.den"}});
+    REQUIRE(source.status == 201);
+    REQUIRE(source.body.at("metadata_entity") == "media_player.den");
+    auto usb = store.load().at("usb");
+    REQUIRE(usb.metadata_entity == "media_player.den");
+    REQUIRE(feeds() == nlohmann::json::array({{{"id","usb"}, {"entity","media_player.den"},
+                                               {"socket", store.socket(usb).string()}}}));
+    for (auto bad : nlohmann::json::array({"light.den", "media_player.", "media_player.Den",
+                                           "media_player.den room", 5, false})) {
+        auto result = request("PUT", "/api/line-ins/usb", {{"metadata_entity", bad}});
+        REQUIRE(result.status == 400);
+        REQUIRE(result.body.at("error").get<std::string>().find("media_player entity") != std::string::npos);
+    }
+    REQUIRE(request("POST", "/api/players", {{"id","desk"}, {"name","Desk"},
+                                             {"metadata_entity","media_player.den"}}).status == 400);
+    REQUIRE(request("PUT", "/api/line-ins/usb", {{"name", "Den"}}).status == 400);
+
+    // The player writes its arguments each time it starts, so a restart brings the file back.
+    auto started = fs::path(store.conf(usb).string() + ".args");
+    REQUIRE(fs::exists(started));
+    fs::remove(started);
+    REQUIRE(request("PUT", "/api/line-ins/usb", {{"metadata_entity", "media_player.kitchen"}}).status == 200);
+    io.run_for(300ms);
+    REQUIRE_FALSE(fs::exists(started));
+    REQUIRE(feeds().at(0).at("entity") == "media_player.kitchen");
+    REQUIRE(request("PUT", "/api/line-ins/usb/metadata_entity",
+                    {{"metadata_entity", "media_player.den"}}).status == 200);
+    REQUIRE(request("PUT", "/api/line-ins/usb", {{"signal_threshold", -50},
+                                                 {"metadata_entity", "media_player.den"}}).status == 200);
+    io.run_for(300ms);
+    REQUIRE(fs::exists(started));
+    REQUIRE(store.load().at("usb").signal_threshold == -50);
+
+    REQUIRE(request("PUT", "/api/line-ins/usb", {{"metadata_entity", nullptr}}).status == 200);
+    REQUIRE_FALSE(store.load().at("usb").metadata_entity);
+    REQUIRE(feeds() == nlohmann::json::array());
+    REQUIRE(request("PUT", "/api/line-ins/usb", {{"metadata_entity", "media_player.den"}}).status == 200);
+    REQUIRE(request("DELETE", "/api/line-ins/usb", nlohmann::json::object()).status == 200);
+    REQUIRE(feeds() == nlohmann::json::array());
+}
+
+TEST_CASE_METHOD(Directory, "Line-in metadata entities round-trip through line-ins.yaml") {
+    ConfigPaths paths;
+    paths.data = paths.run = dir;
+    InstanceStore store(paths);
+    store.promote();
+    auto items = store.load();
+    auto& source = items["usb"];
+    source.id = source.name = source.identity_guid = "usb";
+    source.source = true;
+    source.device = "input";
+    source.metadata_entity = "media_player.living_room_2";
+    store.save(items, true);
+    REQUIRE(store.load().at("usb").metadata_entity == "media_player.living_room_2");
+    auto args = store.render(store.load().at("usb"), "").args;
+    REQUIRE(std::ranges::find(args, "media_player.living_room_2") == args.end());
+    items.at("basic").metadata_entity = "media_player.den";
+    REQUIRE_THROWS_AS(store.save(items, false), std::invalid_argument);
+    std::ofstream(paths.config().parent_path() / "line-ins.yaml")
+        << "- id: usb\n  name: USB\n  identity_guid: usb\n  metadata_entity: switch.den\n";
+    REQUIRE_THROWS_AS(store.load(), std::invalid_argument);
+}
+
 TEST_CASE_METHOD(Directory, "Player maps and line-in thresholds round-trip into CLI arguments") {
     ConfigPaths paths;
     paths.data = paths.run = dir;

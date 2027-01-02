@@ -236,6 +236,7 @@ awaitable<void> Advanced::restore() {
             }
         }
     }
+    publish_feeds();
     if (!boot_pending_) co_await start_triggers();
 }
 
@@ -336,6 +337,22 @@ awaitable<void> Advanced::reconcile() {
     }
 }
 
+// Each enabled line-in with a metadata_entity, and the control socket its player answers on. The
+// metadata feeder re-reads this on every poll; an empty list stops it describing any line-in.
+void Advanced::publish_feeds() {
+    auto feeds = json::array();
+    if (active_)
+        for (auto& [id, p] : items_)
+            if (p.source && p.enabled && p.metadata_entity)
+                feeds.push_back({{"id", id}, {"entity", *p.metadata_entity},
+                                 {"socket", store_.socket(p).string()}});
+    try {
+        AtomicYaml::write_text(store_.metadata_feeds(), feeds.dump() + "\n", 0644);
+    } catch (const std::exception&) {
+        failure(std::current_exception());
+    }
+}
+
 void Advanced::launch(Instance& p) {
     p.ready_at.reset();
     p.waiting = p.enabled && missing(devices_, p);
@@ -396,6 +413,7 @@ json Advanced::players(bool sources) const {
         item[sources ? "source" : "device"] = p.device;
         if (sources) {
             item["signal_threshold"] = p.signal_threshold ? json(*p.signal_threshold) : json(nullptr);
+            item["metadata_entity"] = p.metadata_entity ? json(*p.metadata_entity) : json(nullptr);
         } else {
             item["channel_map"] = p.channel_map ? json(*p.channel_map) : json(nullptr);
             auto ms = store_.effective_buffer(p);
@@ -506,6 +524,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
             active_ = false;
             store_ = InstanceStore(store_.paths);
             items_.clear();
+            publish_feeds();
             phases_ = {"configuration", "listening"};
             if (!store_.paths.basic_conf.empty()) supervisor_.start(store_.paths.basic);
         } else co_return AudioResponse{404};
@@ -540,11 +559,16 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
         next.erase(id);
         store_.save(next, source);
         items_.swap(next);
+        if (source) publish_feeds();
         fs::remove(store_.conf(p));
         if (!p.legacy && !fs::is_symlink(store_.state(p).parent_path()))
             fs::remove_all(store_.state(p));
         co_return AudioResponse{200};
     }
+    // What a line-in's metadata_entity names only reaches the feeder, so changing nothing else
+    // neither restarts its player nor needs its device.
+    const bool feed_only = source && !create && method == "PUT" && body.size() == 1 &&
+                           body.contains("metadata_entity");
     std::string command;
     if (source && !create && method != "PUT") {
         if (method != "POST" || action != "pair") co_return AudioResponse{405};
@@ -557,8 +581,11 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
             if (action == "start" && supervisor_.managed(id)) co_return AudioResponse{409};
         } else co_return AudioResponse{404};
     } else if (method == "PUT" || create) {
-        if (source && !create && (body.size() != 1 || !body.contains("signal_threshold") ||
-                                  (!action.empty() && action != "signal_threshold")))
+        if (source && !create &&
+            (body.empty() || std::ranges::any_of(body.items(), [&](const auto& entry) {
+                 return (entry.key() != "signal_threshold" && entry.key() != "metadata_entity") ||
+                        (!action.empty() && entry.key() != action);
+             })))
             co_return AudioResponse{400};
         if (action == "volume")
             command = "player-vol " + std::to_string(number(body.at("volume"), 100));
@@ -583,6 +610,10 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
                     if (value.is_null()) p.signal_threshold.reset();
                     else if (value.is_number()) p.signal_threshold = value.get<double>();
                     else co_return AudioResponse{400, {{"error", signal_threshold_error}}};
+                } else if (key == "metadata_entity" && source) {
+                    if (value.is_null()) p.metadata_entity.reset();
+                    else if (value.is_string()) p.metadata_entity = value.get<std::string>();
+                    else co_return AudioResponse{400, {{"error", metadata_entity_error}}};
                 } else if (key == "buffer_ms" && !source) {
                     if (value.is_null()) p.buffer_ms.reset();
                     else {
@@ -608,7 +639,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
         co_await ControlSocket::send_command(store_.socket(p), command);
         co_return AudioResponse{200};
     }
-    if ((p.enabled && action != "auto-resume") || body.contains("format")) {
+    if ((p.enabled && action != "auto-resume" && !feed_only) || body.contains("format")) {
         devices_ = co_await asio::co_spawn(worker_, inventory(false), use_awaitable);
         if (!devices_.audio.available) co_return AudioResponse{503};
         if (source && missing(devices_, p)) co_return AudioResponse{404};
@@ -631,7 +662,8 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
         store_.prepare(p);
         store_.save(next, source);
         items_.swap(next);
-        if (action != "auto-resume") {
+        if (source) publish_feeds();
+        if (action != "auto-resume" && !feed_only) {
             co_await supervisor_.stop(id);
             playback(id, false);
             launch(items_.at(id));

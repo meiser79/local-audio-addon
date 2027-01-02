@@ -39,6 +39,7 @@ private:
     boost::asio::awaitable<AudioResponse> mutate(std::string method, std::string path,
                                                 const nlohmann::json& body);
     void launch(Instance&);
+    void publish_feeds();
     void playback(const std::string& id, bool playing);
     void sync_hid();
     void stop_hid();
